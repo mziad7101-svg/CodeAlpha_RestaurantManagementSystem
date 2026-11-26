@@ -38,7 +38,9 @@ app.get('/menu/:id', async (req, res) => {
         );
 
         if (result.rows.length === 0) {
-            return res.status(404).json({ message: 'Menu item not found' });
+            return res.status(404).json({
+                message: 'Menu item not found'
+            });
         }
 
         res.status(200).json(result.rows[0]);
@@ -106,12 +108,20 @@ app.put('/menu/:id', async (req, res) => {
                  is_available = $5
              WHERE id = $6
              RETURNING *`,
-            [name, description || null, price, category,
-                is_available === undefined ? true : is_available, id]
+            [
+                name,
+                description || null,
+                price,
+                category,
+                is_available === undefined ? true : is_available,
+                id
+            ]
         );
 
         if (result.rows.length === 0) {
-            return res.status(404).json({ message: 'Menu item not found' });
+            return res.status(404).json({
+                message: 'Menu item not found'
+            });
         }
 
         res.status(200).json(result.rows[0]);
@@ -132,10 +142,14 @@ app.delete('/menu/:id', async (req, res) => {
         );
 
         if (result.rows.length === 0) {
-            return res.status(404).json({ message: 'Menu item not found' });
+            return res.status(404).json({
+                message: 'Menu item not found'
+            });
         }
 
-        res.status(200).json({ message: 'Menu item deleted successfully' });
+        res.status(200).json({
+            message: 'Menu item deleted successfully'
+        });
     } catch (err) {
         console.error(err.message);
 
@@ -176,7 +190,9 @@ app.get('/tables/:id', async (req, res) => {
         );
 
         if (result.rows.length === 0) {
-            return res.status(404).json({ message: 'Table not found' });
+            return res.status(404).json({
+                message: 'Table not found'
+            });
         }
 
         res.status(200).json(result.rows[0]);
@@ -197,10 +213,12 @@ app.post('/tables', async (req, res) => {
             });
         }
 
-        if (!Number.isInteger(Number(table_number)) ||
+        if (
+            !Number.isInteger(Number(table_number)) ||
             !Number.isInteger(Number(capacity)) ||
             Number(table_number) <= 0 ||
-            Number(capacity) <= 0) {
+            Number(capacity) <= 0
+        ) {
             return res.status(400).json({
                 message: 'Table number and capacity must be positive integers'
             });
@@ -239,10 +257,12 @@ app.put('/tables/:id', async (req, res) => {
             });
         }
 
-        if (!Number.isInteger(Number(table_number)) ||
+        if (
+            !Number.isInteger(Number(table_number)) ||
             !Number.isInteger(Number(capacity)) ||
             Number(table_number) <= 0 ||
-            Number(capacity) <= 0) {
+            Number(capacity) <= 0
+        ) {
             return res.status(400).json({
                 message: 'Table number and capacity must be positive integers'
             });
@@ -255,12 +275,18 @@ app.put('/tables/:id', async (req, res) => {
                  is_available = $3
              WHERE id = $4
              RETURNING *`,
-            [table_number, capacity,
-                is_available === undefined ? true : is_available, id]
+            [
+                table_number,
+                capacity,
+                is_available === undefined ? true : is_available,
+                id
+            ]
         );
 
         if (result.rows.length === 0) {
-            return res.status(404).json({ message: 'Table not found' });
+            return res.status(404).json({
+                message: 'Table not found'
+            });
         }
 
         res.status(200).json(result.rows[0]);
@@ -288,10 +314,14 @@ app.delete('/tables/:id', async (req, res) => {
         );
 
         if (result.rows.length === 0) {
-            return res.status(404).json({ message: 'Table not found' });
+            return res.status(404).json({
+                message: 'Table not found'
+            });
         }
 
-        res.status(200).json({ message: 'Table deleted successfully' });
+        res.status(200).json({
+            message: 'Table deleted successfully'
+        });
     } catch (err) {
         console.error(err.message);
 
@@ -338,7 +368,9 @@ app.get('/reservations/:id', async (req, res) => {
         );
 
         if (result.rows.length === 0) {
-            return res.status(404).json({ message: 'Reservation not found' });
+            return res.status(404).json({
+                message: 'Reservation not found'
+            });
         }
 
         res.status(200).json(result.rows[0]);
@@ -359,15 +391,22 @@ app.post('/reservations', async (req, res) => {
             table_id
         } = req.body;
 
-        if (!customer_name || !customer_phone || !reservation_date ||
-            number_of_guests === undefined || !table_id) {
+        if (
+            !customer_name ||
+            !customer_phone ||
+            !reservation_date ||
+            number_of_guests === undefined ||
+            !table_id
+        ) {
             return res.status(400).json({
                 message: 'All reservation fields are required'
             });
         }
 
-        if (!Number.isInteger(Number(number_of_guests)) ||
-            Number(number_of_guests) <= 0) {
+        if (
+            !Number.isInteger(Number(number_of_guests)) ||
+            Number(number_of_guests) <= 0
+        ) {
             return res.status(400).json({
                 message: 'Number of guests must be a positive integer'
             });
@@ -375,8 +414,10 @@ app.post('/reservations', async (req, res) => {
 
         const reservationTime = new Date(reservation_date);
 
-        if (isNaN(reservationTime.getTime()) ||
-            reservationTime <= new Date()) {
+        if (
+            isNaN(reservationTime.getTime()) ||
+            reservationTime <= new Date()
+        ) {
             return res.status(400).json({
                 message: 'Reservation date must be a valid future date'
             });
@@ -388,7 +429,9 @@ app.post('/reservations', async (req, res) => {
         );
 
         if (tableResult.rows.length === 0) {
-            return res.status(404).json({ message: 'Table not found' });
+            return res.status(404).json({
+                message: 'Table not found'
+            });
         }
 
         const table = tableResult.rows[0];
@@ -420,8 +463,13 @@ app.post('/reservations', async (req, res) => {
                  number_of_guests, table_id)
              VALUES ($1, $2, $3, $4, $5)
              RETURNING *`,
-            [customer_name, customer_phone, reservation_date,
-                number_of_guests, table_id]
+            [
+                customer_name,
+                customer_phone,
+                reservation_date,
+                number_of_guests,
+                table_id
+            ]
         );
 
         res.status(201).json(result.rows[0]);
@@ -445,15 +493,22 @@ app.put('/reservations/:id', async (req, res) => {
             status
         } = req.body;
 
-        if (!customer_name || !customer_phone || !reservation_date ||
-            number_of_guests === undefined || !table_id) {
+        if (
+            !customer_name ||
+            !customer_phone ||
+            !reservation_date ||
+            number_of_guests === undefined ||
+            !table_id
+        ) {
             return res.status(400).json({
                 message: 'All reservation fields are required'
             });
         }
 
-        if (!Number.isInteger(Number(number_of_guests)) ||
-            Number(number_of_guests) <= 0) {
+        if (
+            !Number.isInteger(Number(number_of_guests)) ||
+            Number(number_of_guests) <= 0
+        ) {
             return res.status(400).json({
                 message: 'Number of guests must be a positive integer'
             });
@@ -465,7 +520,9 @@ app.put('/reservations/:id', async (req, res) => {
         );
 
         if (tableResult.rows.length === 0) {
-            return res.status(404).json({ message: 'Table not found' });
+            return res.status(404).json({
+                message: 'Table not found'
+            });
         }
 
         if (Number(number_of_guests) > tableResult.rows[0].capacity) {
@@ -500,13 +557,21 @@ app.put('/reservations/:id', async (req, res) => {
                  status = $6
              WHERE id = $7
              RETURNING *`,
-            [customer_name, customer_phone, reservation_date,
-                number_of_guests, table_id,
-                status || 'confirmed', id]
+            [
+                customer_name,
+                customer_phone,
+                reservation_date,
+                number_of_guests,
+                table_id,
+                status || 'confirmed',
+                id
+            ]
         );
 
         if (result.rows.length === 0) {
-            return res.status(404).json({ message: 'Reservation not found' });
+            return res.status(404).json({
+                message: 'Reservation not found'
+            });
         }
 
         res.status(200).json(result.rows[0]);
@@ -530,7 +595,9 @@ app.delete('/reservations/:id', async (req, res) => {
         );
 
         if (result.rows.length === 0) {
-            return res.status(404).json({ message: 'Reservation not found' });
+            return res.status(404).json({
+                message: 'Reservation not found'
+            });
         }
 
         res.status(200).json({
@@ -576,7 +643,9 @@ app.get('/orders/:id', async (req, res) => {
         );
 
         if (orderResult.rows.length === 0) {
-            return res.status(404).json({ message: 'Order not found' });
+            return res.status(404).json({
+                message: 'Order not found'
+            });
         }
 
         const itemsResult = await pool.query(
@@ -600,6 +669,7 @@ app.get('/orders/:id', async (req, res) => {
 // CREATE ORDER
 app.post('/orders', async (req, res) => {
     const client = await pool.connect();
+    let transactionStarted = false;
 
     try {
         const { table_id, order_type, items } = req.body;
@@ -622,8 +692,23 @@ app.post('/orders', async (req, res) => {
             });
         }
 
-        await client.query('BEGIN');
+        // Validate quantities
+        for (const item of items) {
+            if (
+                !item.menu_item_id ||
+                !Number.isInteger(Number(item.quantity)) ||
+                Number(item.quantity) <= 0
+            ) {
+                return res.status(400).json({
+                    message: 'Each item must have a valid menu item ID and positive integer quantity'
+                });
+            }
+        }
 
+        await client.query('BEGIN');
+        transactionStarted = true;
+
+        // Validate table if provided
         if (table_id) {
             const tableResult = await client.query(
                 'SELECT * FROM restaurant_tables WHERE id = $1',
@@ -632,23 +717,32 @@ app.post('/orders', async (req, res) => {
 
             if (tableResult.rows.length === 0) {
                 await client.query('ROLLBACK');
-                return res.status(404).json({ message: 'Table not found' });
+                transactionStarted = false;
+
+                return res.status(404).json({
+                    message: 'Table not found'
+                });
             }
+        }
+
+        // Combine duplicate menu items
+        const itemQuantities = new Map();
+
+        for (const item of items) {
+            const menuItemId = Number(item.menu_item_id);
+            const quantity = Number(item.quantity);
+
+            itemQuantities.set(
+                menuItemId,
+                (itemQuantities.get(menuItemId) || 0) + quantity
+            );
         }
 
         let totalPrice = 0;
         const processedItems = [];
 
-        for (const item of items) {
-            const { menu_item_id, quantity } = item;
-
-            if (!Number.isInteger(Number(quantity)) || Number(quantity) <= 0) {
-                await client.query('ROLLBACK');
-                return res.status(400).json({
-                    message: 'Each item quantity must be a positive integer'
-                });
-            }
-
+        // Validate menu items and calculate total price
+        for (const [menu_item_id, quantity] of itemQuantities) {
             const menuResult = await client.query(
                 `SELECT * FROM menu_items
                  WHERE id = $1 AND is_available = TRUE`,
@@ -657,25 +751,70 @@ app.post('/orders', async (req, res) => {
 
             if (menuResult.rows.length === 0) {
                 await client.query('ROLLBACK');
+                transactionStarted = false;
+
                 return res.status(404).json({
                     message: `Menu item ${menu_item_id} not found or unavailable`
                 });
             }
 
             const menuItem = menuResult.rows[0];
-            const subtotal = Number(menuItem.price) * Number(quantity);
+            const subtotal = Number(menuItem.price) * quantity;
 
             totalPrice += subtotal;
 
             processedItems.push({
-                menu_item_id,
-                quantity: Number(quantity),
+                menu_item_id: menuItem.id,
+                quantity,
                 unit_price: menuItem.price,
                 subtotal,
                 menu_item_name: menuItem.name
             });
         }
 
+        // ==================== INVENTORY CHECK ====================
+
+        for (const item of processedItems) {
+            // Lock inventory row to prevent simultaneous orders
+            const inventoryResult = await client.query(
+                `SELECT * FROM inventory
+                 WHERE item_name = $1
+                 FOR UPDATE`,
+                [item.menu_item_name]
+            );
+
+            // If there is no matching inventory record,
+            // skip inventory deduction as before
+            if (inventoryResult.rows.length === 0) {
+                continue;
+            }
+
+            const inventoryItem = inventoryResult.rows[0];
+            const availableQuantity = Number(inventoryItem.quantity);
+
+            // Reject order if stock is insufficient
+            if (availableQuantity < item.quantity) {
+                await client.query('ROLLBACK');
+                transactionStarted = false;
+
+                return res.status(400).json({
+                    message: `Insufficient inventory for ${item.menu_item_name}`,
+                    available_quantity: availableQuantity,
+                    requested_quantity: item.quantity
+                });
+            }
+
+            // Deduct stock
+            await client.query(
+                `UPDATE inventory
+                 SET quantity = quantity - $1,
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE id = $2`,
+                [item.quantity, inventoryItem.id]
+            );
+        }
+
+        // Create order
         const orderResult = await client.query(
             `INSERT INTO orders (table_id, order_type, total_price)
              VALUES ($1, $2, $3)
@@ -685,37 +824,41 @@ app.post('/orders', async (req, res) => {
 
         const order = orderResult.rows[0];
 
+        // Create order items
         for (const item of processedItems) {
             await client.query(
                 `INSERT INTO order_items
                     (order_id, menu_item_id, quantity, unit_price, subtotal)
                  VALUES ($1, $2, $3, $4, $5)`,
-                [order.id, item.menu_item_id, item.quantity,
-                    item.unit_price, item.subtotal]
-            );
-
-            // Simple inventory auto-update:
-            // Inventory item name must match the menu item name.
-            await client.query(
-                `UPDATE inventory
-                 SET quantity = quantity - $1,
-                     updated_at = CURRENT_TIMESTAMP
-                 WHERE item_name = $2
-                 AND quantity >= $1`,
-                [item.quantity, item.menu_item_name]
+                [
+                    order.id,
+                    item.menu_item_id,
+                    item.quantity,
+                    item.unit_price,
+                    item.subtotal
+                ]
             );
         }
 
         await client.query('COMMIT');
+        transactionStarted = false;
 
         res.status(201).json({
             order,
             items: processedItems
         });
+
     } catch (err) {
-        await client.query('ROLLBACK');
+        if (transactionStarted) {
+            await client.query('ROLLBACK');
+        }
+
         console.error(err.message);
-        res.status(500).json({ message: 'Server error' });
+
+        res.status(500).json({
+            message: 'Server error'
+        });
+
     } finally {
         client.release();
     }
@@ -750,7 +893,9 @@ app.put('/orders/:id/status', async (req, res) => {
         );
 
         if (result.rows.length === 0) {
-            return res.status(404).json({ message: 'Order not found' });
+            return res.status(404).json({
+                message: 'Order not found'
+            });
         }
 
         res.status(200).json(result.rows[0]);
@@ -793,7 +938,9 @@ app.get('/inventory/:id', async (req, res) => {
         );
 
         if (result.rows.length === 0) {
-            return res.status(404).json({ message: 'Inventory item not found' });
+            return res.status(404).json({
+                message: 'Inventory item not found'
+            });
         }
 
         res.status(200).json(result.rows[0]);
@@ -806,7 +953,12 @@ app.get('/inventory/:id', async (req, res) => {
 // ADD INVENTORY ITEM
 app.post('/inventory', async (req, res) => {
     try {
-        const { item_name, quantity, unit, low_stock_threshold } = req.body;
+        const {
+            item_name,
+            quantity,
+            unit,
+            low_stock_threshold
+        } = req.body;
 
         if (!item_name || quantity === undefined || !unit) {
             return res.status(400).json({
@@ -825,8 +977,12 @@ app.post('/inventory', async (req, res) => {
                 (item_name, quantity, unit, low_stock_threshold)
              VALUES ($1, $2, $3, $4)
              RETURNING *`,
-            [item_name, quantity, unit,
-                low_stock_threshold === undefined ? 10 : low_stock_threshold]
+            [
+                item_name,
+                quantity,
+                unit,
+                low_stock_threshold === undefined ? 10 : low_stock_threshold
+            ]
         );
 
         res.status(201).json(result.rows[0]);
@@ -847,7 +1003,13 @@ app.post('/inventory', async (req, res) => {
 app.put('/inventory/:id', async (req, res) => {
     try {
         const { id } = req.params;
-        const { item_name, quantity, unit, low_stock_threshold } = req.body;
+
+        const {
+            item_name,
+            quantity,
+            unit,
+            low_stock_threshold
+        } = req.body;
 
         if (!item_name || quantity === undefined || !unit) {
             return res.status(400).json({
@@ -870,12 +1032,19 @@ app.put('/inventory/:id', async (req, res) => {
                  updated_at = CURRENT_TIMESTAMP
              WHERE id = $5
              RETURNING *`,
-            [item_name, quantity, unit,
-                low_stock_threshold === undefined ? 10 : low_stock_threshold, id]
+            [
+                item_name,
+                quantity,
+                unit,
+                low_stock_threshold === undefined ? 10 : low_stock_threshold,
+                id
+            ]
         );
 
         if (result.rows.length === 0) {
-            return res.status(404).json({ message: 'Inventory item not found' });
+            return res.status(404).json({
+                message: 'Inventory item not found'
+            });
         }
 
         res.status(200).json(result.rows[0]);
@@ -903,10 +1072,14 @@ app.delete('/inventory/:id', async (req, res) => {
         );
 
         if (result.rows.length === 0) {
-            return res.status(404).json({ message: 'Inventory item not found' });
+            return res.status(404).json({
+                message: 'Inventory item not found'
+            });
         }
 
-        res.status(200).json({ message: 'Inventory item deleted successfully' });
+        res.status(200).json({
+            message: 'Inventory item deleted successfully'
+        });
     } catch (err) {
         console.error(err.message);
         res.status(500).json({ message: 'Server error' });
