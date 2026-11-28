@@ -1065,6 +1065,24 @@ function parseOrderPathId(value) {
     return parsePositiveOrderInteger(value);
 }
 
+const MAX_ORDER_PRICE_CENTS = 9999999999n;
+
+function parseOrderPriceCents(value) {
+    const match = typeof value === 'string'
+        ? /^(\d+)\.(\d{2})$/.exec(value)
+        : null;
+
+    if (!match) {
+        throw new Error('Menu item price is not a DECIMAL(10,2) value');
+    }
+
+    return BigInt(match[1]) * 100n + BigInt(match[2]);
+}
+
+function formatOrderPriceCents(cents) {
+    return `${cents / 100n}.${(cents % 100n).toString().padStart(2, '0')}`;
+}
+
 function isValidDailySalesDate(value) {
     if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
         return false;
@@ -1346,8 +1364,7 @@ app.post('/orders', async (req, res) => {
             }
         }
 
-        let totalPrice = 0;
-        const maxOrderPrice = 99999999.99;
+        let totalPriceCents = 0n;
         const processedItems = [];
 
         // Validate menu items and calculate total price
@@ -1368,14 +1385,13 @@ app.post('/orders', async (req, res) => {
             }
 
             const menuItem = menuResult.rows[0];
-            const subtotal = Number(menuItem.price) * quantity;
-            const updatedTotalPrice = totalPrice + subtotal;
+            const unitPriceCents = parseOrderPriceCents(menuItem.price);
+            const subtotalCents = unitPriceCents * BigInt(quantity);
+            const updatedTotalPriceCents = totalPriceCents + subtotalCents;
 
             if (
-                !Number.isFinite(subtotal) ||
-                subtotal > maxOrderPrice ||
-                !Number.isFinite(updatedTotalPrice) ||
-                updatedTotalPrice > maxOrderPrice
+                subtotalCents > MAX_ORDER_PRICE_CENTS ||
+                updatedTotalPriceCents > MAX_ORDER_PRICE_CENTS
             ) {
                 await client.query('ROLLBACK');
                 transactionStarted = false;
@@ -1385,13 +1401,13 @@ app.post('/orders', async (req, res) => {
                 });
             }
 
-            totalPrice = updatedTotalPrice;
+            totalPriceCents = updatedTotalPriceCents;
 
             processedItems.push({
                 menu_item_id: menuItem.id,
                 quantity,
                 unit_price: menuItem.price,
-                subtotal,
+                subtotal: formatOrderPriceCents(subtotalCents),
                 menu_item_name: menuItem.name
             });
         }
@@ -1516,7 +1532,7 @@ app.post('/orders', async (req, res) => {
             `INSERT INTO orders (table_id, order_type, total_price)
              VALUES ($1, $2, $3)
              RETURNING *`,
-            [parsedTableId, order_type, totalPrice]
+            [parsedTableId, order_type, formatOrderPriceCents(totalPriceCents)]
         );
 
         const order = orderResult.rows[0];

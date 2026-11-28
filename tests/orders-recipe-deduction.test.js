@@ -153,6 +153,17 @@ async function inventoryQuantity(inventoryId) {
     return result.rows[0].quantity;
 }
 
+async function orderItemSubtotal(orderId, menuItemId) {
+    await assertTestDatabase();
+    const result = await pool.query(
+        `SELECT subtotal::TEXT AS subtotal
+         FROM order_items
+         WHERE order_id = $1 AND menu_item_id = $2`,
+        [orderId, menuItemId]
+    );
+    return result.rows[0].subtotal;
+}
+
 async function postOrder(items) {
     await assertTestDatabase();
     const response = await fetch(`${baseUrl}/orders`, {
@@ -328,6 +339,103 @@ test('deducts decimal quantities exactly with PostgreSQL NUMERIC arithmetic', as
 
     assert.equal(result.status, 201);
     assert.equal(await inventoryQuantity(fixture.inventoryIdByKey.get('ingredient')), '0.70');
+});
+
+test('calculates a fractional item subtotal exactly and matches the stored subtotal', async () => {
+    const fixture = await setupScenario({
+        menus: [{ key: 'meal', name: 'Money Precision Meal', price: '0.10' }],
+        inventory: [{ key: 'ingredient', name: 'Money Precision Ingredient', quantity: '5.00' }],
+        recipes: [{ menu: 'meal', inventory: 'ingredient', quantity: '0.01' }]
+    });
+
+    const result = await postOrder([{
+        menu_item_id: fixture.menuIdByKey.get('meal'),
+        quantity: 3
+    }]);
+
+    assert.equal(result.status, 201);
+    assert.equal(result.body.items[0].subtotal, '0.30');
+    assert.equal(typeof result.body.items[0].subtotal, 'string');
+    assert.equal(
+        await orderItemSubtotal(result.body.order.id, fixture.menuIdByKey.get('meal')),
+        result.body.items[0].subtotal
+    );
+});
+
+test('adds different item prices exactly to the order total', async () => {
+    const fixture = await setupScenario({
+        menus: [
+            { key: 'first', name: 'Ten Cent Meal', price: '0.10' },
+            { key: 'second', name: 'Twenty Cent Meal', price: '0.20' }
+        ],
+        inventory: [{ key: 'ingredient', name: 'Combined Money Ingredient', quantity: '5.00' }],
+        recipes: [
+            { menu: 'first', inventory: 'ingredient', quantity: '0.01' },
+            { menu: 'second', inventory: 'ingredient', quantity: '0.01' }
+        ]
+    });
+
+    const result = await postOrder([
+        { menu_item_id: fixture.menuIdByKey.get('first'), quantity: 1 },
+        { menu_item_id: fixture.menuIdByKey.get('second'), quantity: 1 }
+    ]);
+
+    assert.equal(result.status, 201);
+    assert.equal(result.body.order.total_price, '0.30');
+    assert.deepEqual(result.body.items.map((item) => item.subtotal), ['0.10', '0.20']);
+});
+
+test('accepts the exact DECIMAL(10,2) order total maximum', async () => {
+    const fixture = await setupScenario({
+        menus: [{ key: 'meal', name: 'Maximum Price Meal', price: '99999999.99' }],
+        inventory: [{ key: 'ingredient', name: 'Maximum Price Ingredient', quantity: '1.00' }],
+        recipes: [{ menu: 'meal', inventory: 'ingredient', quantity: '0.01' }]
+    });
+
+    const result = await postOrder([{
+        menu_item_id: fixture.menuIdByKey.get('meal'),
+        quantity: 1
+    }]);
+
+    assert.equal(result.status, 201);
+    assert.equal(result.body.order.total_price, '99999999.99');
+    assert.equal(result.body.items[0].subtotal, '99999999.99');
+});
+
+test('rejects a total above the maximum without creating an order or deducting stock', async () => {
+    const fixture = await setupScenario({
+        menus: [{ key: 'meal', name: 'Over Maximum Price Meal', price: '99999999.99' }],
+        inventory: [{ key: 'ingredient', name: 'Over Maximum Price Ingredient', quantity: '5.00' }],
+        recipes: [{ menu: 'meal', inventory: 'ingredient', quantity: '0.01' }]
+    });
+    const beforeOrders = await orderCount();
+
+    const result = await postOrder([{
+        menu_item_id: fixture.menuIdByKey.get('meal'),
+        quantity: 2
+    }]);
+
+    assert.equal(result.status, 400);
+    assert.equal(await orderCount(), beforeOrders);
+    assert.equal(await inventoryQuantity(fixture.inventoryIdByKey.get('ingredient')), '5.00');
+});
+
+test('multiplies a larger quantity by a decimal price without losing cents', async () => {
+    const fixture = await setupScenario({
+        menus: [{ key: 'meal', name: 'Large Quantity Money Meal', price: '0.07' }],
+        inventory: [{ key: 'ingredient', name: 'Large Quantity Ingredient', quantity: '200.00' }],
+        recipes: [{ menu: 'meal', inventory: 'ingredient', quantity: '0.01' }]
+    });
+
+    const result = await postOrder([{
+        menu_item_id: fixture.menuIdByKey.get('meal'),
+        quantity: 12345
+    }]);
+
+    assert.equal(result.status, 201);
+    assert.equal(result.body.order.total_price, '864.15');
+    assert.equal(result.body.items[0].subtotal, '864.15');
+    assert.equal(await inventoryQuantity(fixture.inventoryIdByKey.get('ingredient')), '76.55');
 });
 
 test('concurrent orders cannot oversell a shared inventory row', async () => {
