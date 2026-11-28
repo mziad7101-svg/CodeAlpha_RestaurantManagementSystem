@@ -153,6 +153,17 @@ async function inventoryQuantity(inventoryId) {
     return result.rows[0].quantity;
 }
 
+async function inventoryDeduction(initialQuantity, inventoryId) {
+    await assertTestDatabase();
+    const result = await pool.query(
+        `SELECT ($1::NUMERIC - quantity)::NUMERIC(10, 2)::TEXT AS deducted_quantity
+         FROM inventory
+         WHERE id = $2`,
+        [initialQuantity, inventoryId]
+    );
+    return result.rows[0].deducted_quantity;
+}
+
 async function orderItemSubtotal(orderId, menuItemId) {
     await assertTestDatabase();
     const result = await pool.query(
@@ -436,6 +447,58 @@ test('multiplies a larger quantity by a decimal price without losing cents', asy
     assert.equal(result.body.order.total_price, '864.15');
     assert.equal(result.body.items[0].subtotal, '864.15');
     assert.equal(await inventoryQuantity(fixture.inventoryIdByKey.get('ingredient')), '76.55');
+});
+
+test('deducts inventory for the complete restaurant demo menu', async () => {
+    const menus = [
+        { key: 'burger', name: 'Classic Beef Burger', price: '8.50' },
+        { key: 'pizza', name: 'Margherita Pizza', price: '10.00' },
+        { key: 'wrap', name: 'Chicken Mozzarella Wrap', price: '7.25' }
+    ];
+    const inventory = [
+        { key: 'ground-beef', name: 'Ground beef', quantity: '2.00', unit: 'kg' },
+        { key: 'burger-bun', name: 'Burger bun', quantity: '10.00', unit: 'piece' },
+        { key: 'cheddar', name: 'Cheddar', quantity: '1.00', unit: 'kg' },
+        { key: 'pizza-dough', name: 'Pizza dough', quantity: '5.00', unit: 'piece' },
+        { key: 'tomato-sauce', name: 'Tomato sauce', quantity: '1.00', unit: 'kg' },
+        { key: 'mozzarella', name: 'Mozzarella', quantity: '1.00', unit: 'kg' },
+        { key: 'chicken', name: 'Chicken breast', quantity: '2.00', unit: 'kg' },
+        { key: 'tortilla', name: 'Tortilla', quantity: '10.00', unit: 'piece' }
+    ];
+    const recipes = [
+        { menu: 'burger', inventory: 'ground-beef', quantity: '0.18' },
+        { menu: 'burger', inventory: 'burger-bun', quantity: '1.00' },
+        { menu: 'burger', inventory: 'cheddar', quantity: '0.03' },
+        { menu: 'pizza', inventory: 'pizza-dough', quantity: '1.00' },
+        { menu: 'pizza', inventory: 'tomato-sauce', quantity: '0.08' },
+        { menu: 'pizza', inventory: 'mozzarella', quantity: '0.12' },
+        { menu: 'wrap', inventory: 'chicken', quantity: '0.15' },
+        { menu: 'wrap', inventory: 'tortilla', quantity: '1.00' },
+        { menu: 'wrap', inventory: 'mozzarella', quantity: '0.02' }
+    ];
+    const fixture = await setupScenario({ menus, inventory, recipes });
+
+    assert.equal(fixture.menuIds.length, 3);
+    assert.equal(fixture.inventoryIds.length, 8);
+    assert.equal(recipes.length, 9);
+
+    const result = await postOrder([
+        { menu_item_id: fixture.menuIdByKey.get('burger'), quantity: 2 },
+        { menu_item_id: fixture.menuIdByKey.get('pizza'), quantity: 1 },
+        { menu_item_id: fixture.menuIdByKey.get('wrap'), quantity: 1 }
+    ]);
+
+    assert.equal(result.status, 201);
+    assert.equal(result.body.order.total_price, '34.25');
+    assert.equal(await inventoryQuantity(fixture.inventoryIdByKey.get('ground-beef')), '1.64');
+    assert.equal(await inventoryQuantity(fixture.inventoryIdByKey.get('burger-bun')), '8.00');
+    assert.equal(await inventoryQuantity(fixture.inventoryIdByKey.get('cheddar')), '0.94');
+    assert.equal(await inventoryQuantity(fixture.inventoryIdByKey.get('pizza-dough')), '4.00');
+    assert.equal(await inventoryQuantity(fixture.inventoryIdByKey.get('tomato-sauce')), '0.92');
+    assert.equal(await inventoryQuantity(fixture.inventoryIdByKey.get('mozzarella')), '0.86');
+    assert.equal(await inventoryDeduction('1.00', fixture.inventoryIdByKey.get('mozzarella')), '0.14');
+    assert.equal(await inventoryQuantity(fixture.inventoryIdByKey.get('chicken')), '1.85');
+    assert.equal(await inventoryQuantity(fixture.inventoryIdByKey.get('tortilla')), '9.00');
 });
 
 test('concurrent orders cannot oversell a shared inventory row', async () => {
