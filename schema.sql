@@ -58,3 +58,17 @@ CREATE TABLE inventory (
     low_stock_threshold DECIMAL(10, 2) DEFAULT 10,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+-- Map menu items to the inventory ingredients used to prepare them
+CREATE TABLE menu_item_ingredients (
+    menu_item_id INTEGER NOT NULL
+        REFERENCES menu_items(id) ON DELETE CASCADE,
+    inventory_id INTEGER NOT NULL
+        REFERENCES inventory(id) ON DELETE RESTRICT,
+    quantity_required DECIMAL(10, 2) NOT NULL
+        CHECK (quantity_required > 0),
+    PRIMARY KEY (menu_item_id, inventory_id)
+);
+
+CREATE INDEX idx_menu_item_ingredients_inventory_id
+    ON menu_item_ingredients(inventory_id);
