@@ -630,7 +630,7 @@ if (tableResult.rows.length === 0) {
             `SELECT id
              FROM reservations
              WHERE table_id = $1
-             
+
              AND status = 'confirmed'
              AND id <> $2
              AND reservation_date < $3::timestamp + INTERVAL '2 hours'
@@ -828,22 +828,32 @@ app.post('/orders', async (req, res) => {
         await client.query('BEGIN');
         transactionStarted = true;
 
-        // Validate table if provided
-        if (table_id) {
-            const tableResult = await client.query(
-                'SELECT * FROM restaurant_tables WHERE id = $1',
-                [table_id]
-            );
+    // Validate table if provided
+if (table_id) {
+    const tableResult = await client.query(
+        'SELECT * FROM restaurant_tables WHERE id = $1 FOR UPDATE',
+        [table_id]
+    );
 
-            if (tableResult.rows.length === 0) {
-                await client.query('ROLLBACK');
-                transactionStarted = false;
+    if (tableResult.rows.length === 0) {
+        await client.query('ROLLBACK');
+        transactionStarted = false;
+        return res.status(404).json({
+            message: 'Table not found'
+        });
+    }
 
-                return res.status(404).json({
-                    message: 'Table not found'
-                });
-            }
-        }
+    const table = tableResult.rows[0];
+
+    // Check table availability for dine-in orders
+    if (order_type === 'dine-in' && !table.is_available) {
+        await client.query('ROLLBACK');
+        transactionStarted = false;
+        return res.status(400).json({
+            message: 'Table is not available'
+        });
+    }
+}
 
         // Combine duplicate menu items
         const itemQuantities = new Map();
@@ -892,47 +902,57 @@ app.post('/orders', async (req, res) => {
             });
         }
 
-        // ==================== INVENTORY CHECK ====================
+    // ==================== INVENTORY CHECK ====================
 
-        for (const item of processedItems) {
-            // Lock inventory row to prevent simultaneous orders
-            const inventoryResult = await client.query(
-                `SELECT * FROM inventory
-                 WHERE item_name = $1
-                 FOR UPDATE`,
-                [item.menu_item_name]
-            );
+// Lock inventory rows in a fixed order to prevent deadlocks
+const lockOrder = [...processedItems].sort((a, b) =>
+    a.menu_item_name < b.menu_item_name ? -1 :
+    a.menu_item_name > b.menu_item_name ? 1 : 0
+);
 
-            // If there is no matching inventory record,
-            // skip inventory deduction as before
-            if (inventoryResult.rows.length === 0) {
-                continue;
-            }
+for (const item of lockOrder) {
+    // Lock inventory row
+    const inventoryResult = await client.query(
+        `SELECT * FROM inventory
+         WHERE item_name = $1
+         FOR UPDATE`,
+        [item.menu_item_name]
+    );
 
-            const inventoryItem = inventoryResult.rows[0];
-            const availableQuantity = Number(inventoryItem.quantity);
+    // No matching inventory record
+    if (inventoryResult.rows.length === 0) {
+        await client.query('ROLLBACK');
+        transactionStarted = false;
 
-            // Reject order if stock is insufficient
-            if (availableQuantity < item.quantity) {
-                await client.query('ROLLBACK');
-                transactionStarted = false;
+        return res.status(409).json({
+            message: `No inventory record found for ${item.menu_item_name}`
+        });
+    }
 
-                return res.status(400).json({
-                    message: `Insufficient inventory for ${item.menu_item_name}`,
-                    available_quantity: availableQuantity,
-                    requested_quantity: item.quantity
-                });
-            }
+    const inventoryItem = inventoryResult.rows[0];
+    const availableQuantity = Number(inventoryItem.quantity);
 
-            // Deduct stock
-            await client.query(
-                `UPDATE inventory
-                 SET quantity = quantity - $1,
-                     updated_at = CURRENT_TIMESTAMP
-                 WHERE id = $2`,
-                [item.quantity, inventoryItem.id]
-            );
-        }
+    // Insufficient inventory
+    if (availableQuantity < item.quantity) {
+        await client.query('ROLLBACK');
+        transactionStarted = false;
+
+        return res.status(409).json({
+            message: `Insufficient inventory for ${item.menu_item_name}`,
+            available_quantity: availableQuantity,
+            requested_quantity: item.quantity
+        });
+    }
+
+    // Deduct inventory
+    await client.query(
+        `UPDATE inventory
+         SET quantity = quantity - $1,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $2`,
+        [item.quantity, inventoryItem.id]
+    );
+}
 
         // Create order
         const orderResult = await client.query(
