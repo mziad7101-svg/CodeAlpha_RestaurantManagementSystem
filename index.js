@@ -1668,6 +1668,33 @@ app.get('/inventory', async (req, res) => {
     }
 });
 
+// GET INVENTORY STOCK ALERTS
+app.get('/inventory/alerts', async (req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT id AS inventory_id,
+                    item_name,
+                    quantity::TEXT AS current_quantity,
+                    unit,
+                    low_stock_threshold::TEXT AS low_stock_threshold,
+                    GREATEST(low_stock_threshold - quantity, 0)::NUMERIC(10, 2)::TEXT
+                        AS shortage_quantity
+             FROM inventory
+             WHERE low_stock_threshold IS NOT NULL
+               AND quantity <= low_stock_threshold
+             ORDER BY (low_stock_threshold - quantity) DESC, item_name ASC, id ASC`
+        );
+
+        res.status(200).json({
+            count: result.rows.length,
+            alerts: result.rows
+        });
+    } catch (err) {
+        console.error(err.message);
+        res.status(500).json({ message: 'Server error' });
+    }
+});
+
 // GET INVENTORY ITEM BY ID
 app.get('/inventory/:id', async (req, res) => {
     try {
