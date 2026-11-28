@@ -1065,6 +1065,121 @@ function parseOrderPathId(value) {
     return parsePositiveOrderInteger(value);
 }
 
+function isValidDailySalesDate(value) {
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+        return false;
+    }
+
+    const [year, month, day] = value.split('-').map(Number);
+    if (year < 1 || month < 1 || month > 12) {
+        return false;
+    }
+
+    const isLeapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    const daysInMonth = [31, isLeapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+    return day >= 1 && day <= daysInMonth[month - 1];
+}
+
+// DAILY SALES REPORT
+app.get('/reports/daily-sales', async (req, res) => {
+    const { date } = req.query;
+
+    if (date === undefined || date === '') {
+        return res.status(400).json({
+            message: 'date query parameter is required in YYYY-MM-DD format'
+        });
+    }
+
+    if (!isValidDailySalesDate(date)) {
+        return res.status(400).json({
+            message: 'date must be a valid calendar date in YYYY-MM-DD format'
+        });
+    }
+
+    // created_at is TIMESTAMP WITHOUT TIME ZONE and stores Cairo local wall time.
+    const reportQuery = `
+        WITH report_bounds AS (
+            SELECT
+                (($1::DATE::TIMESTAMP AT TIME ZONE 'Africa/Cairo') AT TIME ZONE 'Africa/Cairo') AS day_start,
+                (((($1::DATE + 1)::TIMESTAMP) AT TIME ZONE 'Africa/Cairo') AT TIME ZONE 'Africa/Cairo') AS next_day_start
+        ), completed_orders AS (
+            SELECT o.id, o.total_price
+            FROM orders o
+            CROSS JOIN report_bounds bounds
+            WHERE o.created_at >= bounds.day_start
+              AND o.created_at < bounds.next_day_start
+              AND o.status = 'completed'
+        ), summary AS (
+            SELECT COUNT(*)::INTEGER AS order_count,
+                   COUNT(*) FILTER (WHERE total_price IS NULL)::INTEGER AS orders_missing_total,
+                   COALESCE(ROUND(SUM(total_price), 2), 0.00)::TEXT AS total_sales,
+                   CASE
+                       WHEN COUNT(total_price) = 0 THEN NULL
+                       ELSE ROUND(AVG(total_price), 2)::TEXT
+                   END AS average_order_value,
+                   COALESCE((
+                       SELECT SUM(oi.quantity)
+                       FROM order_items oi
+                       JOIN completed_orders o ON o.id = oi.order_id
+                   ), 0)::BIGINT AS items_sold
+            FROM completed_orders
+        ), menu_breakdown AS (
+            SELECT oi.menu_item_id,
+                   m.name,
+                   SUM(oi.quantity)::BIGINT AS quantity_sold,
+                   COALESCE(ROUND(SUM(oi.subtotal), 2), 0.00)::TEXT AS sales,
+                   SUM(oi.subtotal) AS sales_sort
+            FROM completed_orders o
+            JOIN order_items oi ON oi.order_id = o.id
+            JOIN menu_items m ON m.id = oi.menu_item_id
+            GROUP BY oi.menu_item_id, m.name
+        )`;
+
+    try {
+        const reportResult = await pool.query(
+            `${reportQuery}
+             SELECT summary.*,
+                    COALESCE((
+                        SELECT JSON_AGG(
+                            JSON_BUILD_OBJECT(
+                                'menu_item_id', menu_item_id,
+                                'name', name,
+                                'quantity_sold', quantity_sold,
+                                'sales', sales
+                            ) ORDER BY sales_sort DESC, menu_item_id
+                        )
+                        FROM menu_breakdown
+                    ), '[]'::JSON) AS by_menu_item
+             FROM summary`,
+            [date]
+        );
+
+        const report = reportResult.rows[0];
+
+        res.status(200).json({
+            date,
+            timezone: 'Africa/Cairo',
+            summary: {
+                total_sales: report.total_sales,
+                order_count: report.order_count,
+                average_order_value: report.average_order_value,
+                items_sold: Number(report.items_sold),
+                orders_missing_total: report.orders_missing_total
+            },
+            by_menu_item: report.by_menu_item.map((item) => ({
+                menu_item_id: item.menu_item_id,
+                name: item.name,
+                quantity_sold: Number(item.quantity_sold),
+                sales: item.sales
+            }))
+        });
+    } catch (err) {
+        console.error(err.message);
+        res.status(500).json({ message: 'Server error' });
+    }
+});
+
 // GET ALL ORDERS
 app.get('/orders', async (req, res) => {
     try {
