@@ -4,7 +4,192 @@ const pool = require('./db');
 const app = express();
 
 app.use(express.json());
+// Validate inventory input
+function parseNonNegativeNumber(value) {
+    if (typeof value !== 'number' && typeof value !== 'string') {
+        return null;
+    }
 
+    if (typeof value === 'string' && !value.trim()) {
+        return null;
+    }
+
+    const number = Number(value);
+
+    if (!Number.isFinite(number) || number < 0 || number > 99999999.99) {
+        return null;
+    }
+
+    return number;
+}
+function validateInventoryInput(data) {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        return {
+            error: 'Request body must be a JSON object'
+        };
+    }
+
+    const {
+        item_name,
+        quantity,
+        unit,
+        low_stock_threshold
+    } = data;
+
+    const parsedQuantity = parseNonNegativeNumber(quantity);
+    const parsedThreshold = parseNonNegativeNumber(
+        low_stock_threshold === undefined ? 10 : low_stock_threshold
+    );
+
+    if (
+        typeof item_name !== 'string' || !item_name.trim() ||
+        typeof unit !== 'string' || !unit.trim()
+    ) {
+        return {
+            error: 'Item name and unit are required'
+        };
+    }
+
+    if (Array.from(item_name).length > 100 || Array.from(unit).length > 30) {
+        return {
+            error: 'Item name must be at most 100 characters and unit at most 30 characters'
+        };
+    }
+
+    if (parsedQuantity === null || parsedThreshold === null) {
+        return {
+            error: 'Quantity and low stock threshold must be non-negative numbers within DECIMAL(10,2) range'
+        };
+    }
+
+    return {
+        item_name,
+        quantity: parsedQuantity,
+        unit,
+        low_stock_threshold: parsedThreshold
+    };
+}
+
+function parseInventoryId(value) {
+    if (!/^\d+$/.test(value)) {
+        return null;
+    }
+
+    const id = Number(value);
+    if (!Number.isSafeInteger(id) || id <= 0 || id > 2147483647) {
+        return null;
+    }
+
+    return id;
+}
+
+function validateReservationInput(data) {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        return { error: 'Request body must be a JSON object' };
+    }
+
+    const {
+        customer_name,
+        customer_phone,
+        reservation_date,
+        number_of_guests,
+        table_id
+    } = data;
+
+    if (
+        typeof customer_name !== 'string' || !customer_name.trim() ||
+        typeof customer_phone !== 'string' || !customer_phone.trim() ||
+        reservation_date === undefined ||
+        number_of_guests === undefined ||
+        table_id === undefined
+    ) {
+        return { error: 'All reservation fields are required' };
+    }
+
+    if (customer_name.trim().length > 100 || customer_phone.trim().length > 20) {
+        return { error: 'Customer name must be at most 100 characters and phone at most 20 characters' };
+    }
+
+    const guestCount = Number(number_of_guests);
+    if (!Number.isInteger(guestCount) || guestCount <= 0 || guestCount > 2147483647) {
+        return { error: 'Number of guests must be a positive integer' };
+    }
+
+    const tableId = Number(table_id);
+    if (!Number.isInteger(tableId) || tableId <= 0 || tableId > 2147483647) {
+        return { error: 'Table ID must be a positive integer' };
+    }
+
+    const reservationTime = typeof reservation_date === 'string'
+        ? new Date(reservation_date)
+        : new Date(NaN);
+    if (isNaN(reservationTime.getTime()) || reservationTime <= new Date()) {
+        return { error: 'Reservation date must be a valid future date' };
+    }
+
+    return {
+        value: {
+            customer_name: customer_name.trim(),
+            customer_phone: customer_phone.trim(),
+            reservation_date,
+            number_of_guests: guestCount,
+            table_id: tableId
+        }
+    };
+}
+
+function isValidMenuId(value) {
+    const text = String(value);
+    const id = Number(text);
+
+    return /^\d+$/.test(text) &&
+        Number.isSafeInteger(id) &&
+        id > 0 &&
+        id <= 2147483647;
+}
+
+function parseMenuPrice(value) {
+    if (typeof value !== 'number' && typeof value !== 'string') {
+        return null;
+    }
+
+    if (typeof value === 'string' && !value.trim()) {
+        return null;
+    }
+
+    const price = Number(value);
+    if (!Number.isFinite(price) || price < 0 || price > 99999999.99) {
+        return null;
+    }
+
+    return price;
+}
+
+function isValidTableId(value) {
+    const id = Number(value);
+
+    return /^\d+$/.test(value) &&
+        Number.isSafeInteger(id) &&
+        id > 0 &&
+        id <= 2147483647;
+}
+
+function parsePositiveTableInteger(value) {
+    if (typeof value !== 'number' && typeof value !== 'string') {
+        return null;
+    }
+
+    if (typeof value === 'string' && !value.trim()) {
+        return null;
+    }
+
+    const parsedValue = Number(value);
+    if (!Number.isSafeInteger(parsedValue) || parsedValue <= 0 || parsedValue > 2147483647) {
+        return null;
+    }
+
+    return parsedValue;
+}
 // ==================== HOME ====================
 
 app.get('/', (req, res) => {
@@ -32,9 +217,15 @@ app.get('/menu/:id', async (req, res) => {
     try {
         const { id } = req.params;
 
+        if (!isValidMenuId(id)) {
+            return res.status(400).json({
+                message: 'Menu item ID must be a positive integer'
+            });
+        }
+
         const result = await pool.query(
             'SELECT * FROM menu_items WHERE id = $1',
-            [id]
+            [Number(id)]
         );
 
         if (result.rows.length === 0) {
@@ -53,7 +244,13 @@ app.get('/menu/:id', async (req, res) => {
 // ADD MENU ITEM
 app.post('/menu', async (req, res) => {
     try {
-        const { name, description, price, category } = req.body;
+        if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+            return res.status(400).json({
+                message: 'Request body must be a JSON object'
+            });
+        }
+
+        const { name, description, price, category, is_available } = req.body;
 
         if (!name || price === undefined || !category) {
             return res.status(400).json({
@@ -61,17 +258,37 @@ app.post('/menu', async (req, res) => {
             });
         }
 
-        if (Number(price) < 0 || isNaN(Number(price))) {
+        if (typeof name !== 'string' || !name.trim() ||
+            typeof category !== 'string' || !category.trim()) {
             return res.status(400).json({
-                message: 'Price must be a valid non-negative number'
+                message: 'Name and category must be non-empty strings'
+            });
+        }
+
+        if (name.length > 100 || category.length > 50) {
+            return res.status(400).json({
+                message: 'Name must be at most 100 characters and category at most 50 characters'
+            });
+        }
+
+        if (is_available !== undefined && typeof is_available !== 'boolean') {
+            return res.status(400).json({
+                message: 'is_available must be a boolean'
+            });
+        }
+
+        const parsedPrice = parseMenuPrice(price);
+        if (parsedPrice === null) {
+            return res.status(400).json({
+                message: 'Price must be a valid non-negative number no greater than 99999999.99'
             });
         }
 
         const result = await pool.query(
-            `INSERT INTO menu_items (name, description, price, category)
-             VALUES ($1, $2, $3, $4)
+            `INSERT INTO menu_items (name, description, price, category, is_available)
+             VALUES ($1, $2, $3, $4, $5)
              RETURNING *`,
-            [name, description || null, price, category]
+            [name, description || null, parsedPrice, category, is_available === undefined ? true : is_available]
         );
 
         res.status(201).json(result.rows[0]);
@@ -85,6 +302,19 @@ app.post('/menu', async (req, res) => {
 app.put('/menu/:id', async (req, res) => {
     try {
         const { id } = req.params;
+
+        if (!isValidMenuId(id)) {
+            return res.status(400).json({
+                message: 'Menu item ID must be a positive integer'
+            });
+        }
+
+        if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+            return res.status(400).json({
+                message: 'Request body must be a JSON object'
+            });
+        }
+
         const { name, description, price, category, is_available } = req.body;
 
         if (!name || price === undefined || !category) {
@@ -93,9 +323,29 @@ app.put('/menu/:id', async (req, res) => {
             });
         }
 
-        if (Number(price) < 0 || isNaN(Number(price))) {
+        if (typeof name !== 'string' || !name.trim() ||
+            typeof category !== 'string' || !category.trim()) {
             return res.status(400).json({
-                message: 'Price must be a valid non-negative number'
+                message: 'Name and category must be non-empty strings'
+            });
+        }
+
+        if (name.length > 100 || category.length > 50) {
+            return res.status(400).json({
+                message: 'Name must be at most 100 characters and category at most 50 characters'
+            });
+        }
+
+        const parsedPrice = parseMenuPrice(price);
+        if (parsedPrice === null) {
+            return res.status(400).json({
+                message: 'Price must be a valid non-negative number no greater than 99999999.99'
+            });
+        }
+
+        if (is_available !== undefined && typeof is_available !== 'boolean') {
+            return res.status(400).json({
+                message: 'is_available must be a boolean'
             });
         }
 
@@ -111,10 +361,10 @@ app.put('/menu/:id', async (req, res) => {
             [
                 name,
                 description || null,
-                price,
+                parsedPrice,
                 category,
                 is_available === undefined ? true : is_available,
-                id
+                Number(id)
             ]
         );
 
@@ -136,9 +386,15 @@ app.delete('/menu/:id', async (req, res) => {
     try {
         const { id } = req.params;
 
+        if (!isValidMenuId(id)) {
+            return res.status(400).json({
+                message: 'Menu item ID must be a positive integer'
+            });
+        }
+
         const result = await pool.query(
             'DELETE FROM menu_items WHERE id = $1 RETURNING *',
-            [id]
+            [Number(id)]
         );
 
         if (result.rows.length === 0) {
@@ -184,9 +440,15 @@ app.get('/tables/:id', async (req, res) => {
     try {
         const { id } = req.params;
 
+        if (!isValidTableId(id)) {
+            return res.status(400).json({
+                message: 'Table ID must be a positive integer'
+            });
+        }
+
         const result = await pool.query(
             'SELECT * FROM restaurant_tables WHERE id = $1',
-            [id]
+            [Number(id)]
         );
 
         if (result.rows.length === 0) {
@@ -205,7 +467,13 @@ app.get('/tables/:id', async (req, res) => {
 // ADD TABLE
 app.post('/tables', async (req, res) => {
     try {
-        const { table_number, capacity } = req.body;
+        if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+            return res.status(400).json({
+                message: 'Request body must be a JSON object'
+            });
+        }
+
+        const { table_number, capacity, is_available } = req.body;
 
         if (table_number === undefined || capacity === undefined) {
             return res.status(400).json({
@@ -213,22 +481,25 @@ app.post('/tables', async (req, res) => {
             });
         }
 
-        if (
-            !Number.isInteger(Number(table_number)) ||
-            !Number.isInteger(Number(capacity)) ||
-            Number(table_number) <= 0 ||
-            Number(capacity) <= 0
-        ) {
+        const parsedTableNumber = parsePositiveTableInteger(table_number);
+        const parsedCapacity = parsePositiveTableInteger(capacity);
+        if (parsedTableNumber === null || parsedCapacity === null) {
             return res.status(400).json({
-                message: 'Table number and capacity must be positive integers'
+                message: 'Table number and capacity must be positive integers within PostgreSQL INTEGER range'
+            });
+        }
+
+        if (is_available !== undefined && typeof is_available !== 'boolean') {
+            return res.status(400).json({
+                message: 'is_available must be a boolean'
             });
         }
 
         const result = await pool.query(
-            `INSERT INTO restaurant_tables (table_number, capacity)
-             VALUES ($1, $2)
+            `INSERT INTO restaurant_tables (table_number, capacity, is_available)
+             VALUES ($1, $2, $3)
              RETURNING *`,
-            [table_number, capacity]
+            [parsedTableNumber, parsedCapacity, is_available === undefined ? true : is_available]
         );
 
         res.status(201).json(result.rows[0]);
@@ -249,6 +520,19 @@ app.post('/tables', async (req, res) => {
 app.put('/tables/:id', async (req, res) => {
     try {
         const { id } = req.params;
+
+        if (!isValidTableId(id)) {
+            return res.status(400).json({
+                message: 'Table ID must be a positive integer'
+            });
+        }
+
+        if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+            return res.status(400).json({
+                message: 'Request body must be a JSON object'
+            });
+        }
+
         const { table_number, capacity, is_available } = req.body;
 
         if (table_number === undefined || capacity === undefined) {
@@ -257,14 +541,41 @@ app.put('/tables/:id', async (req, res) => {
             });
         }
 
-        if (
-            !Number.isInteger(Number(table_number)) ||
-            !Number.isInteger(Number(capacity)) ||
-            Number(table_number) <= 0 ||
-            Number(capacity) <= 0
-        ) {
+        const parsedTableNumber = parsePositiveTableInteger(table_number);
+        const parsedCapacity = parsePositiveTableInteger(capacity);
+        if (parsedTableNumber === null || parsedCapacity === null) {
             return res.status(400).json({
-                message: 'Table number and capacity must be positive integers'
+                message: 'Table number and capacity must be positive integers within PostgreSQL INTEGER range'
+            });
+        }
+
+        if (is_available !== undefined && typeof is_available !== 'boolean') {
+            return res.status(400).json({
+                message: 'is_available must be a boolean'
+            });
+        }
+
+        const existingTableResult = await pool.query(
+            'SELECT id FROM restaurant_tables WHERE id = $1',
+            [Number(id)]
+        );
+
+        if (existingTableResult.rows.length === 0) {
+            return res.status(404).json({
+                message: 'Table not found'
+            });
+        }
+
+        const duplicateTableResult = await pool.query(
+            `SELECT id
+             FROM restaurant_tables
+             WHERE table_number = $1 AND id <> $2`,
+            [parsedTableNumber, Number(id)]
+        );
+
+        if (duplicateTableResult.rows.length > 0) {
+            return res.status(409).json({
+                message: 'Table number already exists'
             });
         }
 
@@ -276,10 +587,10 @@ app.put('/tables/:id', async (req, res) => {
              WHERE id = $4
              RETURNING *`,
             [
-                table_number,
-                capacity,
+                parsedTableNumber,
+                parsedCapacity,
                 is_available === undefined ? true : is_available,
-                id
+                Number(id)
             ]
         );
 
@@ -308,9 +619,15 @@ app.delete('/tables/:id', async (req, res) => {
     try {
         const { id } = req.params;
 
+        if (!isValidTableId(id)) {
+            return res.status(400).json({
+                message: 'Table ID must be a positive integer'
+            });
+        }
+
         const result = await pool.query(
             'DELETE FROM restaurant_tables WHERE id = $1 RETURNING *',
-            [id]
+            [Number(id)]
         );
 
         if (result.rows.length === 0) {
@@ -382,53 +699,25 @@ app.get('/reservations/:id', async (req, res) => {
 
 // CREATE RESERVATION
 app.post('/reservations', async (req, res) => {
+    const validation = validateReservationInput(req.body);
+    if (validation.error) {
+        return res.status(400).json({ message: validation.error });
+    }
+
     const {
         customer_name,
         customer_phone,
         reservation_date,
         number_of_guests,
         table_id
-    } = req.body;
+    } = validation.value;
 
-    // Validate required fields
-    if (
-        !customer_name ||
-        !customer_phone ||
-        !reservation_date ||
-        number_of_guests === undefined ||
-        !table_id
-    ) {
-        return res.status(400).json({
-            message: 'All reservation fields are required'
-        });
-    }
-
-    // Validate number of guests
-    if (
-        !Number.isInteger(Number(number_of_guests)) ||
-        Number(number_of_guests) <= 0
-    ) {
-        return res.status(400).json({
-            message: 'Number of guests must be a positive integer'
-        });
-    }
-
-    // Validate reservation date
-    const reservationTime = new Date(reservation_date);
-
-    if (
-        isNaN(reservationTime.getTime()) ||
-        reservationTime <= new Date()
-    ) {
-        return res.status(400).json({
-            message: 'Reservation date must be a valid future date'
-        });
-    }
-
-    const client = await pool.connect();
+    let client;
     let transactionStarted = false;
 
     try {
+        client = await pool.connect();
+
         // Start transaction
         await client.query('BEGIN');
         transactionStarted = true;
@@ -528,92 +817,108 @@ app.post('/reservations', async (req, res) => {
         });
 
     } finally {
-        client.release();
+        if (client) {
+            client.release();
+        }
     }
 });
+
 // UPDATE RESERVATION
 app.put('/reservations/:id', async (req, res) => {
     const { id } = req.params;
+    const reservationId = Number(id);
+    if (!Number.isInteger(reservationId) || reservationId <= 0 || reservationId > 2147483647) {
+        return res.status(400).json({ message: 'Reservation ID must be a positive integer' });
+    }
+
+    const validation = validateReservationInput(req.body);
+    if (validation.error) {
+        return res.status(400).json({ message: validation.error });
+    }
 
     const {
         customer_name,
         customer_phone,
         reservation_date,
         number_of_guests,
-        table_id,
-        status
-    } = req.body;
+        table_id
+    } = validation.value;
+    const { status } = req.body;
 
-    // Validate required fields
-    if (
-        !customer_name ||
-        !customer_phone ||
-        !reservation_date ||
-        number_of_guests === undefined ||
-        !table_id
-    ) {
-        return res.status(400).json({
-            message: 'All reservation fields are required'
-        });
-    }
-
-    // Validate number of guests
-    if (
-        !Number.isInteger(Number(number_of_guests)) ||
-        Number(number_of_guests) <= 0
-    ) {
-        return res.status(400).json({
-            message: 'Number of guests must be a positive integer'
-        });
-    }
-
-    const client = await pool.connect();
+    let client;
     let transactionStarted = false;
 
     try {
-      // Start transaction
-await client.query('BEGIN');
-transactionStarted = true;
+        client = await pool.connect();
 
-// Lock the reservation row
-const reservationResult = await client.query(
-    `SELECT *
-     FROM reservations
-     WHERE id = $1
-     FOR UPDATE`,
-    [id]
-);
+        // Start transaction
+        await client.query('BEGIN');
+        transactionStarted = true;
 
-// Check if reservation exists
-if (reservationResult.rows.length === 0) {
-    await client.query('ROLLBACK');
-    transactionStarted = false;
+        // Lock the reservation row
+        const reservationResult = await client.query(
+            `SELECT *
+             FROM reservations
+             WHERE id = $1
+             FOR UPDATE`,
+            [id]
+        );
 
-    return res.status(404).json({
-        message: 'Reservation not found'
-    });
-}
+        // Check if reservation exists
+        if (reservationResult.rows.length === 0) {
+            await client.query('ROLLBACK');
+            transactionStarted = false;
 
-// Lock the table row
-const tableResult = await client.query(
-    `SELECT *
-     FROM restaurant_tables
-     WHERE id = $1
-     FOR UPDATE`,
-    [table_id]
-);
+            return res.status(404).json({
+                message: 'Reservation not found'
+            });
+        }
 
-// Check if table exists
-if (tableResult.rows.length === 0) {
-    await client.query('ROLLBACK');
-    transactionStarted = false;
+        // Get current reservation
+        const currentReservation = reservationResult.rows[0];
 
-    return res.status(404).json({
-        message: 'Table not found'
-    });
-}
+        // Preserve current status if status is not provided
+        const updatedStatus = status === undefined
+            ? currentReservation.status
+            : status;
 
-    
+        // Validate status
+        if (!['confirmed', 'cancelled'].includes(updatedStatus)) {
+            await client.query('ROLLBACK');
+            transactionStarted = false;
+
+            return res.status(400).json({
+                message: 'Status must be confirmed or cancelled'
+            });
+        }
+
+        // Lock the table row
+        const tableResult = await client.query(
+            `SELECT *
+             FROM restaurant_tables
+             WHERE id = $1
+             FOR UPDATE`,
+            [table_id]
+        );
+
+        // Check if table exists
+        if (tableResult.rows.length === 0) {
+            await client.query('ROLLBACK');
+            transactionStarted = false;
+
+            return res.status(404).json({
+                message: 'Table not found'
+            });
+        }
+
+        if (updatedStatus === 'confirmed' && !tableResult.rows[0].is_available) {
+            await client.query('ROLLBACK');
+            transactionStarted = false;
+
+            return res.status(400).json({
+                message: 'Table is not available'
+            });
+        }
 
         // Check table capacity
         if (Number(number_of_guests) > tableResult.rows[0].capacity) {
@@ -625,26 +930,27 @@ if (tableResult.rows.length === 0) {
             });
         }
 
-        // Check reservation conflict
-        const conflict = await client.query(
-            `SELECT id
-             FROM reservations
-             WHERE table_id = $1
+        // Check reservation conflict only if confirmed
+        if (updatedStatus === 'confirmed') {
+            const conflict = await client.query(
+                `SELECT id
+                 FROM reservations
+                 WHERE table_id = $1
+                 AND status = 'confirmed'
+                 AND id <> $2
+                 AND reservation_date < $3::timestamp + INTERVAL '2 hours'
+                 AND reservation_date > $3::timestamp - INTERVAL '2 hours'`,
+                [table_id, id, reservation_date]
+            );
 
-             AND status = 'confirmed'
-             AND id <> $2
-             AND reservation_date < $3::timestamp + INTERVAL '2 hours'
-             AND reservation_date > $3::timestamp - INTERVAL '2 hours'`,
-            [table_id, id, reservation_date]
-        );
+            if (conflict.rows.length > 0) {
+                await client.query('ROLLBACK');
+                transactionStarted = false;
 
-        if (conflict.rows.length > 0) {
-            await client.query('ROLLBACK');
-            transactionStarted = false;
-
-            return res.status(409).json({
-                message: 'Table is already reserved around this time'
-            });
+                return res.status(409).json({
+                    message: 'Table is already reserved around this time'
+                });
+            }
         }
 
         // Update reservation
@@ -664,7 +970,7 @@ if (tableResult.rows.length === 0) {
                 reservation_date,
                 number_of_guests,
                 table_id,
-                status || 'confirmed',
+                updatedStatus,
                 id
             ]
         );
@@ -697,7 +1003,9 @@ if (tableResult.rows.length === 0) {
         });
 
     } finally {
-        client.release();
+        if (client) {
+            client.release();
+        }
     }
 });
 
@@ -732,6 +1040,31 @@ app.delete('/reservations/:id', async (req, res) => {
 
 // ==================== ORDERS ====================
 
+function parsePositiveOrderInteger(value) {
+    if (typeof value !== 'number' && typeof value !== 'string') {
+        return null;
+    }
+
+    if (typeof value === 'string' && !value.trim()) {
+        return null;
+    }
+
+    const parsedValue = Number(value);
+    if (!Number.isSafeInteger(parsedValue) || parsedValue <= 0 || parsedValue > 2147483647) {
+        return null;
+    }
+
+    return parsedValue;
+}
+
+function parseOrderPathId(value) {
+    if (!/^\d+$/.test(value)) {
+        return null;
+    }
+
+    return parsePositiveOrderInteger(value);
+}
+
 // GET ALL ORDERS
 app.get('/orders', async (req, res) => {
     try {
@@ -753,13 +1086,20 @@ app.get('/orders', async (req, res) => {
 app.get('/orders/:id', async (req, res) => {
     try {
         const { id } = req.params;
+        const orderId = parseOrderPathId(id);
+
+        if (orderId === null) {
+            return res.status(400).json({
+                message: 'Order ID must be a positive integer'
+            });
+        }
 
         const orderResult = await pool.query(
             `SELECT o.*, t.table_number
              FROM orders o
              LEFT JOIN restaurant_tables t ON o.table_id = t.id
              WHERE o.id = $1`,
-            [id]
+            [orderId]
         );
 
         if (orderResult.rows.length === 0) {
@@ -773,7 +1113,7 @@ app.get('/orders/:id', async (req, res) => {
              FROM order_items oi
              JOIN menu_items m ON oi.menu_item_id = m.id
              WHERE oi.order_id = $1`,
-            [id]
+            [orderId]
         );
 
         res.status(200).json({
@@ -788,10 +1128,16 @@ app.get('/orders/:id', async (req, res) => {
 
 // CREATE ORDER
 app.post('/orders', async (req, res) => {
-    const client = await pool.connect();
+    let client;
     let transactionStarted = false;
 
     try {
+        if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+            return res.status(400).json({
+                message: 'Request body must be a JSON object'
+            });
+        }
+
         const { table_id, order_type, items } = req.body;
 
         if (!order_type || !Array.isArray(items) || items.length === 0) {
@@ -806,69 +1152,86 @@ app.post('/orders', async (req, res) => {
             });
         }
 
-        if (order_type === 'dine-in' && !table_id) {
+        const parsedTableId = table_id === undefined || table_id === null
+            ? null
+            : parsePositiveOrderInteger(table_id);
+
+        if (table_id !== undefined && table_id !== null && parsedTableId === null) {
+            return res.status(400).json({
+                message: 'Table ID must be a positive integer within PostgreSQL INTEGER range'
+            });
+        }
+
+        if (order_type === 'dine-in' && parsedTableId === null) {
             return res.status(400).json({
                 message: 'Table ID is required for dine-in orders'
             });
         }
 
-        // Validate quantities
+        const itemQuantities = new Map();
+
         for (const item of items) {
-            if (
-                !item.menu_item_id ||
-                !Number.isInteger(Number(item.quantity)) ||
-                Number(item.quantity) <= 0
-            ) {
+            if (!item || typeof item !== 'object' || Array.isArray(item)) {
                 return res.status(400).json({
-                    message: 'Each item must have a valid menu item ID and positive integer quantity'
+                    message: 'Each item must be a JSON object with menu_item_id and quantity'
                 });
             }
+
+            const menuItemId = parsePositiveOrderInteger(item.menu_item_id);
+            const quantity = parsePositiveOrderInteger(item.quantity);
+
+            if (menuItemId === null || quantity === null) {
+                return res.status(400).json({
+                    message: 'Each item must have a positive integer menu_item_id and quantity within PostgreSQL INTEGER range'
+                });
+            }
+
+            const combinedQuantity = (itemQuantities.get(menuItemId) || 0) + quantity;
+            if (combinedQuantity > 2147483647) {
+                return res.status(400).json({
+                    message: 'Combined quantity for a menu item exceeds PostgreSQL INTEGER range'
+                });
+            }
+
+            itemQuantities.set(menuItemId, combinedQuantity);
         }
+
+        client = await pool.connect();
 
         await client.query('BEGIN');
         transactionStarted = true;
 
-    // Validate table if provided
-if (table_id) {
-    const tableResult = await client.query(
-        'SELECT * FROM restaurant_tables WHERE id = $1 FOR UPDATE',
-        [table_id]
-    );
-
-    if (tableResult.rows.length === 0) {
-        await client.query('ROLLBACK');
-        transactionStarted = false;
-        return res.status(404).json({
-            message: 'Table not found'
-        });
-    }
-
-    const table = tableResult.rows[0];
-
-    // Check table availability for dine-in orders
-    if (order_type === 'dine-in' && !table.is_available) {
-        await client.query('ROLLBACK');
-        transactionStarted = false;
-        return res.status(400).json({
-            message: 'Table is not available'
-        });
-    }
-}
-
-        // Combine duplicate menu items
-        const itemQuantities = new Map();
-
-        for (const item of items) {
-            const menuItemId = Number(item.menu_item_id);
-            const quantity = Number(item.quantity);
-
-            itemQuantities.set(
-                menuItemId,
-                (itemQuantities.get(menuItemId) || 0) + quantity
+        // Validate table if provided
+        if (parsedTableId !== null) {
+            const tableResult = await client.query(
+                'SELECT * FROM restaurant_tables WHERE id = $1 FOR UPDATE',
+                [parsedTableId]
             );
+
+            if (tableResult.rows.length === 0) {
+                await client.query('ROLLBACK');
+                transactionStarted = false;
+
+                return res.status(404).json({
+                    message: 'Table not found'
+                });
+            }
+
+            const table = tableResult.rows[0];
+
+            // Check table availability for dine-in orders
+            if (order_type === 'dine-in' && !table.is_available) {
+                await client.query('ROLLBACK');
+                transactionStarted = false;
+
+                return res.status(400).json({
+                    message: 'Table is not available'
+                });
+            }
         }
 
         let totalPrice = 0;
+        const maxOrderPrice = 99999999.99;
         const processedItems = [];
 
         // Validate menu items and calculate total price
@@ -890,8 +1253,23 @@ if (table_id) {
 
             const menuItem = menuResult.rows[0];
             const subtotal = Number(menuItem.price) * quantity;
+            const updatedTotalPrice = totalPrice + subtotal;
 
-            totalPrice += subtotal;
+            if (
+                !Number.isFinite(subtotal) ||
+                subtotal > maxOrderPrice ||
+                !Number.isFinite(updatedTotalPrice) ||
+                updatedTotalPrice > maxOrderPrice
+            ) {
+                await client.query('ROLLBACK');
+                transactionStarted = false;
+
+                return res.status(400).json({
+                    message: 'Order total exceeds the maximum supported amount'
+                });
+            }
+
+            totalPrice = updatedTotalPrice;
 
             processedItems.push({
                 menu_item_id: menuItem.id,
@@ -902,64 +1280,64 @@ if (table_id) {
             });
         }
 
-    // ==================== INVENTORY CHECK ====================
+        // ==================== INVENTORY CHECK ====================
 
-// Lock inventory rows in a fixed order to prevent deadlocks
-const lockOrder = [...processedItems].sort((a, b) =>
-    a.menu_item_name < b.menu_item_name ? -1 :
-    a.menu_item_name > b.menu_item_name ? 1 : 0
-);
+        // Lock inventory rows in a fixed order to prevent deadlocks
+        const lockOrder = [...processedItems].sort((a, b) =>
+            a.menu_item_name < b.menu_item_name ? -1 :
+            a.menu_item_name > b.menu_item_name ? 1 : 0
+        );
 
-for (const item of lockOrder) {
-    // Lock inventory row
-    const inventoryResult = await client.query(
-        `SELECT * FROM inventory
-         WHERE item_name = $1
-         FOR UPDATE`,
-        [item.menu_item_name]
-    );
+        for (const item of lockOrder) {
+            // Lock inventory row
+            const inventoryResult = await client.query(
+                `SELECT * FROM inventory
+                 WHERE item_name = $1
+                 FOR UPDATE`,
+                [item.menu_item_name]
+            );
 
-    // No matching inventory record
-    if (inventoryResult.rows.length === 0) {
-        await client.query('ROLLBACK');
-        transactionStarted = false;
+            // No matching inventory record
+            if (inventoryResult.rows.length === 0) {
+                await client.query('ROLLBACK');
+                transactionStarted = false;
 
-        return res.status(409).json({
-            message: `No inventory record found for ${item.menu_item_name}`
-        });
-    }
+                return res.status(409).json({
+                    message: `No inventory record found for ${item.menu_item_name}`
+                });
+            }
 
-    const inventoryItem = inventoryResult.rows[0];
-    const availableQuantity = Number(inventoryItem.quantity);
+            const inventoryItem = inventoryResult.rows[0];
+            const availableQuantity = Number(inventoryItem.quantity);
 
-    // Insufficient inventory
-    if (availableQuantity < item.quantity) {
-        await client.query('ROLLBACK');
-        transactionStarted = false;
+            // Insufficient inventory
+            if (availableQuantity < item.quantity) {
+                await client.query('ROLLBACK');
+                transactionStarted = false;
 
-        return res.status(409).json({
-            message: `Insufficient inventory for ${item.menu_item_name}`,
-            available_quantity: availableQuantity,
-            requested_quantity: item.quantity
-        });
-    }
+                return res.status(409).json({
+                    message: `Insufficient inventory for ${item.menu_item_name}`,
+                    available_quantity: availableQuantity,
+                    requested_quantity: item.quantity
+                });
+            }
 
-    // Deduct inventory
-    await client.query(
-        `UPDATE inventory
-         SET quantity = quantity - $1,
-             updated_at = CURRENT_TIMESTAMP
-         WHERE id = $2`,
-        [item.quantity, inventoryItem.id]
-    );
-}
+            // Deduct inventory
+            await client.query(
+                `UPDATE inventory
+                 SET quantity = quantity - $1,
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE id = $2`,
+                [item.quantity, inventoryItem.id]
+            );
+        }
 
         // Create order
         const orderResult = await client.query(
             `INSERT INTO orders (table_id, order_type, total_price)
              VALUES ($1, $2, $3)
              RETURNING *`,
-            [table_id || null, order_type, totalPrice]
+            [parsedTableId, order_type, totalPrice]
         );
 
         const order = orderResult.rows[0];
@@ -995,12 +1373,31 @@ for (const item of lockOrder) {
 
         console.error(err.message);
 
+        if (err.code === '40P01') {
+            return res.status(409).json({
+                message: 'Order conflict. Please try again.'
+            });
+        }
+
+        if (err.code === '23503' || err.code === '23505') {
+            return res.status(409).json({
+                message: 'Order conflicts with current database data. Please try again.'
+            });
+        }
+
+        if (['22P02', '22003', '23502', '23514'].includes(err.code)) {
+            return res.status(400).json({
+                message: 'Order contains invalid values or exceeds supported limits'
+            });
+        }
+
         res.status(500).json({
             message: 'Server error'
         });
-
     } finally {
-        client.release();
+        if (client) {
+            client.release();
+        }
     }
 });
 
@@ -1008,6 +1405,20 @@ for (const item of lockOrder) {
 app.put('/orders/:id/status', async (req, res) => {
     try {
         const { id } = req.params;
+
+        const orderId = parseOrderPathId(id);
+        if (orderId === null) {
+            return res.status(400).json({
+                message: 'Order ID must be a positive integer'
+            });
+        }
+
+        if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+            return res.status(400).json({
+                message: 'Request body must be a JSON object'
+            });
+        }
+
         const { status } = req.body;
 
         const allowedStatuses = [
@@ -1029,7 +1440,7 @@ app.put('/orders/:id/status', async (req, res) => {
              SET status = $1
              WHERE id = $2
              RETURNING *`,
-            [status, id]
+            [status, orderId]
         );
 
         if (result.rows.length === 0) {
@@ -1071,10 +1482,17 @@ app.get('/inventory', async (req, res) => {
 app.get('/inventory/:id', async (req, res) => {
     try {
         const { id } = req.params;
+        const inventoryId = parseInventoryId(id);
+
+        if (inventoryId === null) {
+            return res.status(400).json({
+                message: 'Inventory item ID must be a positive integer'
+            });
+        }
 
         const result = await pool.query(
             'SELECT * FROM inventory WHERE id = $1',
-            [id]
+            [inventoryId]
         );
 
         if (result.rows.length === 0) {
@@ -1092,123 +1510,131 @@ app.get('/inventory/:id', async (req, res) => {
 
 // ADD INVENTORY ITEM
 app.post('/inventory', async (req, res) => {
-    try {
-        const {
+  try {
+    const validatedData = validateInventoryInput(req.body);
+
+    if (validatedData.error) {
+        return res.status(400).json({
+            message: validatedData.error
+        });
+    }
+
+    const {
+        item_name,
+        quantity,
+        unit,
+        low_stock_threshold
+    } = validatedData;
+
+    const result = await pool.query(
+        `INSERT INTO inventory
+            (item_name, quantity, unit, low_stock_threshold)
+         VALUES ($1, $2, $3, $4)
+         RETURNING *`,
+        [
             item_name,
             quantity,
             unit,
             low_stock_threshold
-        } = req.body;
+        ]
+    );
 
-        if (!item_name || quantity === undefined || !unit) {
-            return res.status(400).json({
-                message: 'Item name, quantity and unit are required'
-            });
-        }
+    res.status(201).json(result.rows[0]);
 
-        if (Number(quantity) < 0 || isNaN(Number(quantity))) {
-            return res.status(400).json({
-                message: 'Quantity must be a non-negative number'
-            });
-        }
+} catch (err) {
+    console.error(err.message);
 
-        const result = await pool.query(
-            `INSERT INTO inventory
-                (item_name, quantity, unit, low_stock_threshold)
-             VALUES ($1, $2, $3, $4)
-             RETURNING *`,
-            [
-                item_name,
-                quantity,
-                unit,
-                low_stock_threshold === undefined ? 10 : low_stock_threshold
-            ]
-        );
-
-        res.status(201).json(result.rows[0]);
-    } catch (err) {
-        console.error(err.message);
-
-        if (err.code === '23505') {
-            return res.status(409).json({
-                message: 'Inventory item already exists'
-            });
-        }
-
-        res.status(500).json({ message: 'Server error' });
+    if (err.code === '23505') {
+        return res.status(409).json({
+            message: 'Inventory item already exists'
+        });
     }
+
+    res.status(500).json({ message: 'Server error' });
+}
 });
 
 // UPDATE INVENTORY ITEM
 app.put('/inventory/:id', async (req, res) => {
-    try {
-        const { id } = req.params;
+   try {
+    const { id } = req.params;
+    const inventoryId = parseInventoryId(id);
 
-        const {
+    if (inventoryId === null) {
+        return res.status(400).json({
+            message: 'Inventory item ID must be a positive integer'
+        });
+    }
+
+    const validatedData = validateInventoryInput(req.body);
+
+    if (validatedData.error) {
+        return res.status(400).json({
+            message: validatedData.error
+        });
+    }
+
+    const {
+        item_name,
+        quantity,
+        unit,
+        low_stock_threshold
+    } = validatedData;
+
+    const result = await pool.query(
+        `UPDATE inventory
+         SET item_name = $1,
+             quantity = $2,
+             unit = $3,
+             low_stock_threshold = $4,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $5
+         RETURNING *`,
+        [
             item_name,
             quantity,
             unit,
-            low_stock_threshold
-        } = req.body;
+            low_stock_threshold,
+            inventoryId
+        ]
+    );
 
-        if (!item_name || quantity === undefined || !unit) {
-            return res.status(400).json({
-                message: 'Item name, quantity and unit are required'
-            });
-        }
-
-        if (Number(quantity) < 0 || isNaN(Number(quantity))) {
-            return res.status(400).json({
-                message: 'Quantity must be a non-negative number'
-            });
-        }
-
-        const result = await pool.query(
-            `UPDATE inventory
-             SET item_name = $1,
-                 quantity = $2,
-                 unit = $3,
-                 low_stock_threshold = $4,
-                 updated_at = CURRENT_TIMESTAMP
-             WHERE id = $5
-             RETURNING *`,
-            [
-                item_name,
-                quantity,
-                unit,
-                low_stock_threshold === undefined ? 10 : low_stock_threshold,
-                id
-            ]
-        );
-
-        if (result.rows.length === 0) {
-            return res.status(404).json({
-                message: 'Inventory item not found'
-            });
-        }
-
-        res.status(200).json(result.rows[0]);
-    } catch (err) {
-        console.error(err.message);
-
-        if (err.code === '23505') {
-            return res.status(409).json({
-                message: 'Inventory item already exists'
-            });
-        }
-
-        res.status(500).json({ message: 'Server error' });
+    if (result.rows.length === 0) {
+        return res.status(404).json({
+            message: 'Inventory item not found'
+        });
     }
+
+    res.status(200).json(result.rows[0]);
+
+} catch (err) {
+    console.error(err.message);
+
+    if (err.code === '23505') {
+        return res.status(409).json({
+            message: 'Inventory item already exists'
+        });
+    }
+
+    res.status(500).json({ message: 'Server error' });
+}
 });
 
 // DELETE INVENTORY ITEM
 app.delete('/inventory/:id', async (req, res) => {
     try {
         const { id } = req.params;
+        const inventoryId = parseInventoryId(id);
+
+        if (inventoryId === null) {
+            return res.status(400).json({
+                message: 'Inventory item ID must be a positive integer'
+            });
+        }
 
         const result = await pool.query(
             'DELETE FROM inventory WHERE id = $1 RETURNING *',
-            [id]
+            [inventoryId]
         );
 
         if (result.rows.length === 0) {
@@ -1226,10 +1652,53 @@ app.delete('/inventory/:id', async (req, res) => {
     }
 });
 
+// ==================== COMMON ERROR HANDLING ====================
+
+app.use((req, res) => {
+    res.status(404).json({
+        message: 'Endpoint not found'
+    });
+});
+
+app.use((err, req, res, next) => {
+    if (res.headersSent) {
+        return next(err);
+    }
+
+    if (err.type === 'entity.parse.failed') {
+        return res.status(400).json({
+            message: 'Invalid JSON request body'
+        });
+    }
+
+    if (err.type === 'entity.too.large') {
+        return res.status(413).json({
+            message: 'Request body is too large'
+        });
+    }
+
+    console.error(err.message);
+    res.status(500).json({
+        message: 'Server error'
+    });
+});
+
 // ==================== SERVER ====================
 
 const PORT = 3000;
 
-app.listen(PORT, () => {
+const server = app.listen(PORT);
+
+server.on('listening', () => {
     console.log(`Server is running on port ${PORT}`);
+});
+
+server.on('error', (err) => {
+    if (err.code === 'EADDRINUSE') {
+        console.error(`Port ${PORT} is already in use. Server could not start.`);
+    } else {
+        console.error('Failed to start server:', err.message);
+    }
+
+    process.exitCode = 1;
 });

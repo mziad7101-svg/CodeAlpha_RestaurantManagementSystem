@@ -11,7 +11,6 @@ A RESTful API for managing a restaurant using Node.js, Express, and PostgreSQL.
 - **Order Items:** Store items and quantities for each order.
 - **Inventory Management:** Track inventory items, quantities, and low-stock levels.
 - **Database Integration:** PostgreSQL database with relational tables.
-- **API Testing:** Tested using Postman.
 
 ## Technologies Used
 
@@ -128,13 +127,7 @@ http://localhost:3000
 
 ## Testing
 
-All main API endpoints were tested using Postman, including:
-
-- CRUD operations
-- Reservation cancellation
-- Order creation
-- Order status updates
-- Inventory management
+No automated test suite is currently configured. The `npm test` script is a placeholder and exits without running tests. API behavior can be checked manually with Postman.
 
 ## Author
 
