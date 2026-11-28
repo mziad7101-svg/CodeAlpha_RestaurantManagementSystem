@@ -1129,6 +1129,7 @@ app.get('/orders/:id', async (req, res) => {
 // CREATE ORDER
 app.post('/orders', async (req, res) => {
     let client;
+    let clientReleaseError;
     let transactionStarted = false;
 
     try {
@@ -1280,56 +1281,119 @@ app.post('/orders', async (req, res) => {
             });
         }
 
-        // ==================== INVENTORY CHECK ====================
-
-        // Lock inventory rows in a fixed order to prevent deadlocks
-        const lockOrder = [...processedItems].sort((a, b) =>
-            a.menu_item_name < b.menu_item_name ? -1 :
-            a.menu_item_name > b.menu_item_name ? 1 : 0
+        // Require a configured recipe for every ordered menu item.
+        const orderedMenuItemIds = [...itemQuantities.keys()];
+        const orderedMenuQuantities = [...itemQuantities.values()];
+        const recipeCoverageResult = await client.query(
+            `SELECT requested.menu_item_id,
+                    COUNT(recipe.inventory_id)::INTEGER AS ingredient_count
+             FROM unnest($1::INTEGER[], $2::INTEGER[])
+                  AS requested(menu_item_id, order_quantity)
+             LEFT JOIN menu_item_ingredients recipe
+                    ON recipe.menu_item_id = requested.menu_item_id
+             GROUP BY requested.menu_item_id`,
+            [orderedMenuItemIds, orderedMenuQuantities]
         );
 
-        for (const item of lockOrder) {
-            // Lock inventory row
-            const inventoryResult = await client.query(
-                `SELECT * FROM inventory
-                 WHERE item_name = $1
-                 FOR UPDATE`,
-                [item.menu_item_name]
-            );
+        const menuItemWithoutRecipe = recipeCoverageResult.rows.find(
+            (row) => Number(row.ingredient_count) === 0
+        );
 
-            // No matching inventory record
-            if (inventoryResult.rows.length === 0) {
-                await client.query('ROLLBACK');
-                transactionStarted = false;
+        if (menuItemWithoutRecipe) {
+            await client.query('ROLLBACK');
+            transactionStarted = false;
 
-                return res.status(409).json({
-                    message: `No inventory record found for ${item.menu_item_name}`
-                });
-            }
+            return res.status(409).json({
+                message: `Recipe is not configured for menu item ${menuItemWithoutRecipe.menu_item_id}`
+            });
+        }
 
-            const inventoryItem = inventoryResult.rows[0];
-            const availableQuantity = Number(inventoryItem.quantity);
+        // PostgreSQL performs the recipe multiplication and shared-ingredient sum
+        // using NUMERIC values; no JavaScript floating-point arithmetic is used.
+        const ingredientRequirementsResult = await client.query(
+            `WITH requested AS (
+                SELECT *
+                FROM unnest($1::INTEGER[], $2::INTEGER[])
+                     AS items(menu_item_id, order_quantity)
+             )
+             SELECT recipe.inventory_id,
+                    SUM(recipe.quantity_required * requested.order_quantity) AS required_quantity
+             FROM requested
+             JOIN menu_item_ingredients recipe
+               ON recipe.menu_item_id = requested.menu_item_id
+             GROUP BY recipe.inventory_id
+             ORDER BY recipe.inventory_id`,
+            [orderedMenuItemIds, orderedMenuQuantities]
+        );
 
-            // Insufficient inventory
-            if (availableQuantity < item.quantity) {
-                await client.query('ROLLBACK');
-                transactionStarted = false;
+        const ingredientIds = ingredientRequirementsResult.rows.map(
+            (row) => Number(row.inventory_id)
+        );
+        const requiredQuantities = ingredientRequirementsResult.rows.map(
+            (row) => row.required_quantity
+        );
 
-                return res.status(409).json({
-                    message: `Insufficient inventory for ${item.menu_item_name}`,
-                    available_quantity: availableQuantity,
-                    requested_quantity: item.quantity
-                });
-            }
+        // Acquire all ingredient locks in deterministic inventory ID order.
+        const lockedInventoryResult = await client.query(
+            `SELECT id, item_name, quantity
+             FROM inventory
+             WHERE id = ANY($1::INTEGER[])
+             ORDER BY id
+             FOR UPDATE`,
+            [ingredientIds]
+        );
 
-            // Deduct inventory
-            await client.query(
-                `UPDATE inventory
-                 SET quantity = quantity - $1,
-                     updated_at = CURRENT_TIMESTAMP
-                 WHERE id = $2`,
-                [item.quantity, inventoryItem.id]
-            );
+        if (lockedInventoryResult.rows.length !== ingredientIds.length) {
+            await client.query('ROLLBACK');
+            transactionStarted = false;
+
+            return res.status(409).json({
+                message: 'A recipe references an inventory item that no longer exists'
+            });
+        }
+
+        // Compare every required amount to its locked stock before updating any row.
+        const insufficientStockResult = await client.query(
+            `SELECT inventory.id,
+                    inventory.item_name,
+                    inventory.quantity::TEXT AS available_quantity,
+                    requirements.required_quantity::TEXT AS required_quantity
+             FROM inventory
+             JOIN unnest($1::INTEGER[], $2::NUMERIC[])
+                  AS requirements(inventory_id, required_quantity)
+               ON requirements.inventory_id = inventory.id
+             WHERE inventory.quantity < requirements.required_quantity
+             ORDER BY inventory.id`,
+            [ingredientIds, requiredQuantities]
+        );
+
+        if (insufficientStockResult.rows.length > 0) {
+            const insufficientIngredient = insufficientStockResult.rows[0];
+
+            await client.query('ROLLBACK');
+            transactionStarted = false;
+
+            return res.status(409).json({
+                message: `Insufficient inventory for ${insufficientIngredient.item_name}`,
+                available_quantity: Number(insufficientIngredient.available_quantity),
+                requested_quantity: Number(insufficientIngredient.required_quantity)
+            });
+        }
+
+        // Deduct all aggregated ingredient quantities using PostgreSQL NUMERIC.
+        const deductionResult = await client.query(
+            `UPDATE inventory
+             SET quantity = inventory.quantity - requirements.required_quantity,
+                 updated_at = CURRENT_TIMESTAMP
+             FROM unnest($1::INTEGER[], $2::NUMERIC[])
+                  AS requirements(inventory_id, required_quantity)
+             WHERE inventory.id = requirements.inventory_id
+             RETURNING inventory.id`,
+            [ingredientIds, requiredQuantities]
+        );
+
+        if (deductionResult.rows.length !== ingredientIds.length) {
+            throw new Error('Could not deduct all required inventory ingredients');
         }
 
         // Create order
@@ -1368,7 +1432,18 @@ app.post('/orders', async (req, res) => {
 
     } catch (err) {
         if (transactionStarted) {
-            await client.query('ROLLBACK');
+            try {
+                await client.query('ROLLBACK');
+                transactionStarted = false;
+            } catch (rollbackError) {
+                console.error('Order creation failed:', err.message);
+                console.error('Order transaction rollback failed:', rollbackError.message);
+                clientReleaseError = rollbackError;
+
+                return res.status(500).json({
+                    message: 'Server error'
+                });
+            }
         }
 
         console.error(err.message);
@@ -1396,7 +1471,7 @@ app.post('/orders', async (req, res) => {
         });
     } finally {
         if (client) {
-            client.release();
+            client.release(clientReleaseError);
         }
     }
 });
@@ -1685,20 +1760,23 @@ app.use((err, req, res, next) => {
 
 // ==================== SERVER ====================
 
-const PORT = 3000;
+if (require.main === module) {
+    const PORT = 3000;
+    const server = app.listen(PORT);
 
-const server = app.listen(PORT);
+    server.on('listening', () => {
+        console.log(`Server is running on port ${PORT}`);
+    });
 
-server.on('listening', () => {
-    console.log(`Server is running on port ${PORT}`);
-});
+    server.on('error', (err) => {
+        if (err.code === 'EADDRINUSE') {
+            console.error(`Port ${PORT} is already in use. Server could not start.`);
+        } else {
+            console.error('Failed to start server:', err.message);
+        }
 
-server.on('error', (err) => {
-    if (err.code === 'EADDRINUSE') {
-        console.error(`Port ${PORT} is already in use. Server could not start.`);
-    } else {
-        console.error('Failed to start server:', err.message);
-    }
+        process.exitCode = 1;
+    });
+}
 
-    process.exitCode = 1;
-});
+module.exports = app;
