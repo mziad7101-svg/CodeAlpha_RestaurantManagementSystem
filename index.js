@@ -382,53 +382,71 @@ app.get('/reservations/:id', async (req, res) => {
 
 // CREATE RESERVATION
 app.post('/reservations', async (req, res) => {
+    const {
+        customer_name,
+        customer_phone,
+        reservation_date,
+        number_of_guests,
+        table_id
+    } = req.body;
+
+    // Validate required fields
+    if (
+        !customer_name ||
+        !customer_phone ||
+        !reservation_date ||
+        number_of_guests === undefined ||
+        !table_id
+    ) {
+        return res.status(400).json({
+            message: 'All reservation fields are required'
+        });
+    }
+
+    // Validate number of guests
+    if (
+        !Number.isInteger(Number(number_of_guests)) ||
+        Number(number_of_guests) <= 0
+    ) {
+        return res.status(400).json({
+            message: 'Number of guests must be a positive integer'
+        });
+    }
+
+    // Validate reservation date
+    const reservationTime = new Date(reservation_date);
+
+    if (
+        isNaN(reservationTime.getTime()) ||
+        reservationTime <= new Date()
+    ) {
+        return res.status(400).json({
+            message: 'Reservation date must be a valid future date'
+        });
+    }
+
+    const client = await pool.connect();
+    let transactionStarted = false;
+
     try {
-        const {
-            customer_name,
-            customer_phone,
-            reservation_date,
-            number_of_guests,
-            table_id
-        } = req.body;
+        // Start transaction
+        await client.query('BEGIN');
+        transactionStarted = true;
 
-        if (
-            !customer_name ||
-            !customer_phone ||
-            !reservation_date ||
-            number_of_guests === undefined ||
-            !table_id
-        ) {
-            return res.status(400).json({
-                message: 'All reservation fields are required'
-            });
-        }
-
-        if (
-            !Number.isInteger(Number(number_of_guests)) ||
-            Number(number_of_guests) <= 0
-        ) {
-            return res.status(400).json({
-                message: 'Number of guests must be a positive integer'
-            });
-        }
-
-        const reservationTime = new Date(reservation_date);
-
-        if (
-            isNaN(reservationTime.getTime()) ||
-            reservationTime <= new Date()
-        ) {
-            return res.status(400).json({
-                message: 'Reservation date must be a valid future date'
-            });
-        }
-
-        const tableResult = await pool.query(
-            'SELECT * FROM restaurant_tables WHERE id = $1',
+        // Lock the table row
+        const tableResult = await client.query(
+            `SELECT *
+             FROM restaurant_tables
+             WHERE id = $1
+             FOR UPDATE`,
             [table_id]
         );
 
+        // Check if table exists
         if (tableResult.rows.length === 0) {
+            await client.query('ROLLBACK');
+            transactionStarted = false;
+
             return res.status(404).json({
                 message: 'Table not found'
             });
@@ -436,14 +454,30 @@ app.post('/reservations', async (req, res) => {
 
         const table = tableResult.rows[0];
 
+        // Check table availability
+        if (!table.is_available) {
+            await client.query('ROLLBACK');
+            transactionStarted = false;
+
+            return res.status(400).json({
+                message: 'Table is not available'
+            });
+        }
+
+        // Check table capacity
         if (Number(number_of_guests) > table.capacity) {
+            await client.query('ROLLBACK');
+            transactionStarted = false;
+
             return res.status(400).json({
                 message: 'Number of guests exceeds table capacity'
             });
         }
 
-        const conflict = await pool.query(
-            `SELECT id FROM reservations
+        // Check reservation conflict
+        const conflict = await client.query(
+            `SELECT id
+             FROM reservations
              WHERE table_id = $1
              AND status = 'confirmed'
              AND reservation_date < $2::timestamp + INTERVAL '2 hours'
@@ -452,12 +486,16 @@ app.post('/reservations', async (req, res) => {
         );
 
         if (conflict.rows.length > 0) {
+            await client.query('ROLLBACK');
+            transactionStarted = false;
+
             return res.status(409).json({
                 message: 'Table is already reserved around this time'
             });
         }
 
-        const result = await pool.query(
+        // Create reservation
+        const result = await client.query(
             `INSERT INTO reservations
                 (customer_name, customer_phone, reservation_date,
                  number_of_guests, table_id)
@@ -472,68 +510,127 @@ app.post('/reservations', async (req, res) => {
             ]
         );
 
+        // Commit transaction
+        await client.query('COMMIT');
+        transactionStarted = false;
+
         res.status(201).json(result.rows[0]);
+
     } catch (err) {
+        if (transactionStarted) {
+            await client.query('ROLLBACK');
+        }
+
         console.error(err.message);
-        res.status(500).json({ message: 'Server error' });
+
+        res.status(500).json({
+            message: 'Server error'
+        });
+
+    } finally {
+        client.release();
     }
 });
-
 // UPDATE RESERVATION
 app.put('/reservations/:id', async (req, res) => {
+    const { id } = req.params;
+
+    const {
+        customer_name,
+        customer_phone,
+        reservation_date,
+        number_of_guests,
+        table_id,
+        status
+    } = req.body;
+
+    // Validate required fields
+    if (
+        !customer_name ||
+        !customer_phone ||
+        !reservation_date ||
+        number_of_guests === undefined ||
+        !table_id
+    ) {
+        return res.status(400).json({
+            message: 'All reservation fields are required'
+        });
+    }
+
+    // Validate number of guests
+    if (
+        !Number.isInteger(Number(number_of_guests)) ||
+        Number(number_of_guests) <= 0
+    ) {
+        return res.status(400).json({
+            message: 'Number of guests must be a positive integer'
+        });
+    }
+
+    const client = await pool.connect();
+    let transactionStarted = false;
+
     try {
-        const { id } = req.params;
+      // Start transaction
+await client.query('BEGIN');
+transactionStarted = true;
 
-        const {
-            customer_name,
-            customer_phone,
-            reservation_date,
-            number_of_guests,
-            table_id,
-            status
-        } = req.body;
+// Lock the reservation row
+const reservationResult = await client.query(
+    `SELECT *
+     FROM reservations
+     WHERE id = $1
+     FOR UPDATE`,
+    [id]
+);
 
-        if (
-            !customer_name ||
-            !customer_phone ||
-            !reservation_date ||
-            number_of_guests === undefined ||
-            !table_id
-        ) {
-            return res.status(400).json({
-                message: 'All reservation fields are required'
-            });
-        }
+// Check if reservation exists
+if (reservationResult.rows.length === 0) {
+    await client.query('ROLLBACK');
+    transactionStarted = false;
 
-        if (
-            !Number.isInteger(Number(number_of_guests)) ||
-            Number(number_of_guests) <= 0
-        ) {
-            return res.status(400).json({
-                message: 'Number of guests must be a positive integer'
-            });
-        }
+    return res.status(404).json({
+        message: 'Reservation not found'
+    });
+}
 
-        const tableResult = await pool.query(
-            'SELECT * FROM restaurant_tables WHERE id = $1',
-            [table_id]
-        );
+// Lock the table row
+const tableResult = await client.query(
+    `SELECT *
+     FROM restaurant_tables
+     WHERE id = $1
+     FOR UPDATE`,
+    [table_id]
+);
 
-        if (tableResult.rows.length === 0) {
-            return res.status(404).json({
-                message: 'Table not found'
-            });
-        }
+// Check if table exists
+if (tableResult.rows.length === 0) {
+    await client.query('ROLLBACK');
+    transactionStarted = false;
 
+    return res.status(404).json({
+        message: 'Table not found'
+    });
+}
+
+    
+
+        // Check table capacity
         if (Number(number_of_guests) > tableResult.rows[0].capacity) {
+            await client.query('ROLLBACK');
+            transactionStarted = false;
+
             return res.status(400).json({
                 message: 'Number of guests exceeds table capacity'
             });
         }
 
-        const conflict = await pool.query(
-            `SELECT id FROM reservations
+        // Check reservation conflict
+        const conflict = await client.query(
+            `SELECT id
+             FROM reservations
              WHERE table_id = $1
+             
              AND status = 'confirmed'
              AND id <> $2
              AND reservation_date < $3::timestamp + INTERVAL '2 hours'
@@ -542,12 +639,16 @@ app.put('/reservations/:id', async (req, res) => {
         );
 
         if (conflict.rows.length > 0) {
+            await client.query('ROLLBACK');
+            transactionStarted = false;
+
             return res.status(409).json({
                 message: 'Table is already reserved around this time'
             });
         }
 
-        const result = await pool.query(
+        // Update reservation
+        const result = await client.query(
             `UPDATE reservations
              SET customer_name = $1,
                  customer_phone = $2,
@@ -568,16 +669,35 @@ app.put('/reservations/:id', async (req, res) => {
             ]
         );
 
+        // Check if reservation exists
         if (result.rows.length === 0) {
+            await client.query('ROLLBACK');
+            transactionStarted = false;
+
             return res.status(404).json({
                 message: 'Reservation not found'
             });
         }
 
+        // Commit transaction
+        await client.query('COMMIT');
+        transactionStarted = false;
+
         res.status(200).json(result.rows[0]);
+
     } catch (err) {
+        if (transactionStarted) {
+            await client.query('ROLLBACK');
+        }
+
         console.error(err.message);
-        res.status(500).json({ message: 'Server error' });
+
+        res.status(500).json({
+            message: 'Server error'
+        });
+
+    } finally {
+        client.release();
     }
 });
 
